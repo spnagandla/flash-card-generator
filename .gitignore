@@ -32,3 +32,7 @@ bin/
 .DS_Store
 # Project exclude paths
 /target/
+
+# Temporary browser and PDF inspection files
+/.tmp/
+/tmp/

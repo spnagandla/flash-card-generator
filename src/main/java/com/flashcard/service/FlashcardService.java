@@ -58,10 +58,17 @@ public class FlashcardService {
 
             log.info("Sending extracted text to Gemini for job: {}", jobId);
             List<Flashcard> flashCards = geminiService.generateFlashcards(text);
+            log.info("Generated {} flashcards for job: {}", flashCards.size(), jobId);
             List<Flashcard> validatedFlashCards = flashcardValidationService.validate(flashCards);
+            log.info("Validation retained {} of {} flashcards for job: {}. Dropped: {}",
+                    validatedFlashCards.size(), flashCards.size(), jobId,
+                    flashCards.size() - validatedFlashCards.size());
 
             log.info("Saving validated cards to PostgreSQL for job: {}", jobId);
             deckPersistenceService.saveDeck(jobId, job.getFileName(), validatedFlashCards);
+            log.info("Flashcard counts for job: {}. Generated: {}, retained: {}, dropped: {}, saved: {}",
+                    jobId, flashCards.size(), validatedFlashCards.size(),
+                    flashCards.size() - validatedFlashCards.size(), validatedFlashCards.size());
 
             // 5. Mark as COMPLETED (for now)
             job.setStatus("COMPLETED");

@@ -3,40 +3,44 @@ import { useEffect, useState } from 'react'
 import type { ChangeEvent, DragEvent } from 'react'
 import Toast from './Toast'
 import UploadArea from './UploadArea'
+import type { UploadResponse, JobStatusResponse, ToastMessage } from './types'
+import LandingContent from './LandingContent'
+import JobStatusPanel from './JobStatusPanel'
+import useJobPolling from './useJobPolling'
+import FlashcardResult from './FlashcardResult'
+import usePathname from './usePathname'
+import { flashcardPath, jobIdFromPath, navigate } from './navigation'
 
 const TOAST_DISPLAY_TIME = 4000
-const STATUS_RETRY_DELAY = 10_000
 const MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024
-const CAPABILITIES = [
-    'PDF, Word, and PowerPoint',
-    'Multiple-choice practice',
-    'Plausible distractors',
-    'Answer explanations',
-    'Source snippets',
-    'Difficulty levels',
-]
-
-type ToastMessage = {
-    type: 'error' | 'success'
-    title: string
-    message: string
-}
-
-type UploadResponse = {
-    jobId: string
-}
-
-type JobStatus = 'PENDING' | 'PROCESSING' | 'COMPLETED' | 'FAILED'
-
-type JobStatusResponse = {
-    jobId: string
-    status: JobStatus
-    fileName: string
-    progress: number
-    error: string | null
-}
 
 function App() {
+    const pathname = usePathname()
+    const deckJobId = jobIdFromPath(pathname)
+
+    if (deckJobId !== null) {
+        return (
+            <main className="app app-study">
+                <FlashcardResult key={deckJobId} jobId={deckJobId} onBack={() => navigate('/')} />
+            </main>
+        )
+    }
+
+    if (pathname !== '/') {
+        return (
+            <main className="app">
+                <section className="hero">
+                    <h1>Page not found</h1>
+                    <button className="study-button" onClick={() => navigate('/')}>Back to upload</button>
+                </section>
+            </main>
+        )
+    }
+
+    return <UploadPage />
+}
+
+function UploadPage() {
     const allowedExtensions = ['pdf', 'doc', 'docx', 'ppt', 'pptx']
     const [showUpload, setShowUpload] = useState(false)
 
@@ -67,78 +71,13 @@ function App() {
         return () => window.clearTimeout(timerId)
     }, [toast])
 
-    // A jobId means the backend accepted the file. Long-poll until that job finishes.
+    useJobPolling(jobId, setJobStatus, setToast)
+
     useEffect(() => {
-        if (jobId === null) {
-            return
+        if (jobId !== null && jobStatus?.status === 'COMPLETED') {
+            navigate(flashcardPath(jobId))
         }
-
-        const abortController = new AbortController()
-        let timeoutId: number | undefined
-        let hasShownStatusError = false
-        let lastKnownStatus: JobStatus | null = null
-
-        async function checkJobStatus() {
-            try {
-                const statusQuery = lastKnownStatus === null
-                    ? ''
-                    : `?knownStatus=${encodeURIComponent(lastKnownStatus)}`
-                const response = await fetch(
-                    `/api/flashcards/status/${jobId}/wait${statusQuery}`,
-                    { signal: abortController.signal },
-                )
-
-                if (response.status === 204) {
-                    checkJobStatus()
-                    return
-                }
-
-                if (!response.ok) {
-                    throw new Error(`Status request failed with status ${response.status}`)
-                }
-
-                const statusResponse: JobStatusResponse = await response.json()
-                setJobStatus(statusResponse)
-                lastKnownStatus = statusResponse.status
-                hasShownStatusError = false
-
-                const isFinished =
-                    statusResponse.status === 'COMPLETED' ||
-                    statusResponse.status === 'FAILED'
-
-                if (!isFinished) {
-                    checkJobStatus()
-                }
-            } catch (error) {
-                if (error instanceof DOMException && error.name === 'AbortError') {
-                    return
-                }
-
-                console.error('Failed to check job status:', error)
-
-                if (!hasShownStatusError) {
-                    setToast({
-                        type: 'error',
-                        title: 'Status check failed',
-                        message: 'Retrying the generation status automatically.',
-                    })
-                    hasShownStatusError = true
-                }
-
-                timeoutId = window.setTimeout(checkJobStatus, STATUS_RETRY_DELAY)
-            }
-        }
-
-        checkJobStatus()
-
-        return () => {
-            abortController.abort()
-
-            if (timeoutId !== undefined) {
-                window.clearTimeout(timeoutId)
-            }
-        }
-    }, [jobId])
+    }, [jobId, jobStatus?.status])
 
     function isFileAllowed(file: File) {
         const extension = file.name.split('.').pop()?.toLowerCase()
@@ -304,101 +243,14 @@ function App() {
                                           : 'Generate Flashcards'}
                                 </button>
 
-                                {jobId && jobStatus === null && (
-                                    <p className="job-reference" role="status">
-                                        Waiting for processing to start...
-                                    </p>
-                                )}
-
-                                {jobStatus && (
-                                    <div className="job-status" role="status">
-                                        <div className="job-status-heading">
-                                            <strong>{jobStatus.fileName}</strong>
-                                            <span>{jobStatus.status}</span>
-                                        </div>
-
-                                        {(jobStatus.status === 'PENDING' ||
-                                            jobStatus.status === 'PROCESSING') && (
-                                            <>
-                                                <progress
-                                                    aria-label="Flashcard generation in progress"
-                                                />
-                                                <p>
-                                                    {jobStatus.status === 'PENDING'
-                                                        ? 'Waiting for processing to start...'
-                                                        : 'Generating your flashcards...'}
-                                                </p>
-                                            </>
-                                        )}
-
-                                        {jobStatus.status === 'COMPLETED' && (
-                                            <p>Your flashcards are ready.</p>
-                                        )}
-
-                                        {jobStatus.status === 'FAILED' && (
-                                            <p>
-                                                Generation failed:{' '}
-                                                {jobStatus.error ?? 'Unknown error'}
-                                            </p>
-                                        )}
-                                    </div>
-                                )}
+                                <JobStatusPanel jobId={jobId} jobStatus={jobStatus} />
                             </div>
                         )}
                     </>
                 )}
             </section>
 
-            <section className="capability-strip" aria-label="Product capabilities">
-                <div className="capability-track">
-                    <ul className="capability-list">
-                        {CAPABILITIES.map((capability) => (
-                            <li key={capability}>{capability}</li>
-                        ))}
-                    </ul>
-                    <ul className="capability-list" aria-hidden="true">
-                        {CAPABILITIES.map((capability) => (
-                            <li key={`${capability}-duplicate`}>{capability}</li>
-                        ))}
-                    </ul>
-                </div>
-            </section>
-
-            <section className="learning-benefits" aria-labelledby="benefits-title">
-                <p className="section-eyebrow">Currently in early access</p>
-                <h2 id="benefits-title">Built for focused learning</h2>
-                <p className="section-description">
-                    Move from uploaded material to active practice with questions,
-                    feedback, and context designed to reinforce understanding.
-                </p>
-
-                <div className="benefit-grid">
-                    <article className="benefit-card">
-                        <span className="benefit-number" aria-hidden="true">01</span>
-                        <h3>Grounded in your material</h3>
-                        <p>
-                            Generate questions from the concepts in your PDF, Word,
-                            or PowerPoint document.
-                        </p>
-                    </article>
-                    <article className="benefit-card">
-                        <span className="benefit-number" aria-hidden="true">02</span>
-                        <h3>Practice active recall</h3>
-                        <p>
-                            Work through multiple-choice questions with plausible
-                            distractors instead of passively rereading notes.
-                        </p>
-                    </article>
-                    <article className="benefit-card">
-                        <span className="benefit-number" aria-hidden="true">03</span>
-                        <h3>Learn from feedback</h3>
-                        <p>
-                            Review explanations and source context to understand why
-                            an answer is correct.
-                        </p>
-                    </article>
-                </div>
-            </section>
+            <LandingContent />
 
             {toast && (
                 <Toast
